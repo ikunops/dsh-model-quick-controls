@@ -1,0 +1,39 @@
+{
+  "name": "dsh-model-quick-controls",
+  "version": "0.1.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "author": "ikunops <308492886@qq.com>",
+  "engines": {
+    "dsh": "^0.3.0-rc.1"
+  },
+  "type": "module",
+  "description": "Replace the composer model selector with a quick menu: a reasoning-effort slider and an agent-teamwork switch, with no effort or team submenu.",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-model-selection"
+      ]
+    }
+  }
+}

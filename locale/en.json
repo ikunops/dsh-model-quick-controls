@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Model quick controls",
+    "description": "Replaces the composer model selector with a quick menu: drag the Reasoning effort slider and flip the Agent teamwork switch directly in the menu root, without opening the effort or teamwork subpanes. Model switching stays on the root Model row, which drills into a searchable model list (search appears above four models). Both controls share the session's model directory with the /model command, so changes made there show here immediately. Turning Agent teamwork off asks for confirmation first when this session has already made a model request, using the built-in copy. Subagent sessions do not show the switch. The slider is hidden when the current model advertises no reasoning levels (or only one). Disabling the plugin restores the built-in model selector with its effort and teamwork subpanes."
+  }
+}
