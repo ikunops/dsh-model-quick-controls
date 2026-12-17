@@ -204,8 +204,10 @@ function sendJson(res, status, body) {
  * Bundle host entry.
  * @param ctx - the plugin context.
  */
+export const inject = ['webServer']
+
 export function apply(ctx) {
-  const webServer = typeof ctx.get === 'function' ? ctx.get('webServer') : ctx.webServer
+  const webServer = (typeof ctx.get === 'function' ? ctx.get('webServer') : undefined) ?? ctx.webServer
   if (webServer === undefined || webServer === null || typeof webServer.register !== 'function') return
   const dispose = webServer.register({
     kind: 'exact',
