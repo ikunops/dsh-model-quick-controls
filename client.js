@@ -327,6 +327,18 @@ window.__ModuleLoader__.load({
         return t('error.action', { message: String((error && error.code) || 'error') + ': ' + String((error && error.message) || error) })
       }, [t])
 
+      /* Initial effort after picking a model: one stop below the model's
+       * highest advertised level (never the lowest), so the usual next step —
+       * nudging the slider — starts near the top instead of the bottom. */
+      const initialEffortOf = useCallback((group, model) => {
+        const levels = model.reasoning !== undefined ? model.reasoning.efforts : []
+        if (levels.length < 2) return model.reasoning !== undefined ? model.reasoning.defaultEffort : undefined
+        const hides = OFF_HIDDEN_PROVIDERS.has(group.id)
+        const usable = levels.filter(level => !(level.id === 'off' && hides))
+        if (usable.length < 2) return model.reasoning !== undefined ? model.reasoning.defaultEffort : undefined
+        return usable[usable.length - 2].id
+      }, [])
+
       // ---- lifecycle helpers
       const close = useCallback((restoreFocus) => {
         setOpen(false)
@@ -366,43 +378,37 @@ window.__ModuleLoader__.load({
         requestAnimationFrame(() => { if (modelCellRef.current) modelCellRef.current.focus() })
       }, [])
 
-      const closeAfterSelection = useCallback(() => {
-        setOpen(false)
-        setPane('root')
-        setQuery('')
-        setSliderDraft(null)
-        queueMicrotask(() => { if (triggerRef.current) triggerRef.current.focus() })
-      }, [])
-
-      const submitSelection = useCallback((selection, closeAfter) => {
+      /* Resolves true when the selection was accepted. The menu stays open:
+       * picking a model is a step back to the root pane (where the reasoning
+       * slider and the teamwork switch live), not the end of the interaction. */
+      const submitSelection = useCallback((selection) => {
         setActionError(null)
         // A pending selection disables the rows the keyboard is on; hand focus
         // back to the trigger (inside the root, so the menu stays open) first,
         // matching the built-in seat.
         if (triggerRef.current !== null) triggerRef.current.focus()
         return Promise.resolve(select(selection)).then((result) => {
-          if (result === undefined) return
-          if (result.ok) {
-            if (closeAfter === true) closeAfterSelection()
-          } else {
-            setActionError(errorTextOf(result.error))
-          }
+          if (result === undefined) return false
+          if (result.ok === true) return true
+          setActionError(errorTextOf(result.error))
+          return false
         }, (error) => {
           setActionError(errorTextOf(error))
+          return false
         })
-      }, [select, errorTextOf, closeAfterSelection])
+      }, [select, errorTextOf])
 
       const chooseModel = useCallback((group, model) => {
         if (locked === true || busy) return
         if (state.current !== null && state.current.provider === group.id && state.current.model === model.id) {
-          closeAfterSelection()
+          backToRoot()
           return
         }
-        const reasoningEffort = model.reasoning !== undefined ? model.reasoning.defaultEffort : undefined
+        const reasoningEffort = initialEffortOf(group, model)
         const selection = { provider: group.id, model: model.id }
         if (reasoningEffort !== undefined) selection.reasoningEffort = reasoningEffort
-        void submitSelection(selection, true)
-      }, [locked, busy, state, closeAfterSelection, submitSelection])
+        void submitSelection(selection).then((ok) => { if (ok === true) backToRoot() })
+      }, [locked, busy, state, backToRoot, submitSelection])
 
       const commitEffort = useCallback((index) => {
         if (state.current === null || locked === true || busy) { setSliderDraft(null); return }
@@ -411,7 +417,7 @@ window.__ModuleLoader__.load({
         if (choice.effort === effectiveEffort) { setSliderDraft(null); return }
         const selection = { provider: state.current.provider, model: state.current.model }
         if (choice.effort !== undefined) selection.reasoningEffort = choice.effort
-        void submitSelection(selection, false).then(() => { setSliderDraft(null) })
+        void submitSelection(selection).then(() => { setSliderDraft(null) })
       }, [state, locked, busy, effortChoices, effectiveEffort, submitSelection])
 
       const applyTeam = useCallback((enabled) => {
@@ -556,8 +562,14 @@ window.__ModuleLoader__.load({
 
       const onBlur = (event) => {
         if (confirmOpen) return
-        if (rootRef.current !== null && rootRef.current.contains(event.relatedTarget)) return
-        if (menuRef.current !== null && menuRef.current.contains(event.relatedTarget)) return
+        /* A re-render that replaces the focused row (pane switch, selection
+         * settling) leaves focus on <body>: relatedTarget is null. That is not
+         * the user leaving the menu, so keep it open — outside clicks are
+         * handled by the pointerdown listener above. */
+        var to = event.relatedTarget
+        if (to === null || to === undefined) return
+        if (rootRef.current !== null && rootRef.current.contains(to)) return
+        if (menuRef.current !== null && menuRef.current.contains(to)) return
         setOpen(false)
         setPane('root')
       }

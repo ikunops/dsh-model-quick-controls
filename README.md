@@ -16,6 +16,13 @@ searchable model list shown when the catalog has more than four models. The
 built-in `推理等级 >` row, the `智能体团队协作 >` row, and their subpanes no
 longer appear, because this bundle takes the model seat's place.
 
+Picking a model is a step back to the root menu, not the end of it: after the
+selection is accepted the menu stays open on the root pane, so the reasoning
+slider and the teamwork switch are right there. A newly picked model starts one
+level below its highest advertised reasoning level (for example `High` on a
+`Low / High / Max` list) instead of the lowest one, so the usual next move is a
+single nudge down rather than dragging up from the bottom.
+
 Both controls write through the same per-session model directory the `/model`
 command and the built-in selector used (`ctx.modelDirectories`):
 the slider submits a complete provider / model / reasoning-effort selection and
