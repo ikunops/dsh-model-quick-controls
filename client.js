@@ -23,6 +23,168 @@ window.__ModuleLoader__.load({
 
     const NS = 'model-quick-controls'
     const OFF_HIDDEN_PROVIDERS = new Set(['deepseek-account', 'deepseek-official'])
+
+    /** The host route that aligns each model's metadata with its provider's own listing. */
+    const SYNC_PATH = '/dsh-model-quick-controls/sync'
+    /** Where the per-provider "new model" switches live (browser-local per profile origin). */
+    const DEFAULT_FLAGS_KEY = 'dsh-model-quick-controls/defaults.v1'
+    const FLAG_KEYS = ['images', 'effort', 'name']
+    /** What a model gets while the switch store says nothing. */
+    const BASE_FLAGS = { images: true, effort: true, name: true }
+    /** The Settings dialog root and the section labels that name "Models". */
+    const SETTINGS_MODAL_SELECTOR = '[data-shortcut-modal="settings"]'
+    const MODEL_SECTION_LABELS = new Set(['模型', 'Models', 'Modelos', 'Modèles', 'Modelle', 'Модели'])
+
+    // ------------------------------------------------------- default flags
+    /** Keep only the three booleans this feature owns; anything else is "not told". */
+    function pickFlags(value) {
+      if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+      const flags = {}
+      for (const key of FLAG_KEYS) {
+        if (typeof value[key] === 'boolean') flags[key] = value[key]
+      }
+      return Object.keys(flags).length === 0 ? undefined : flags
+    }
+
+    /** Read the stored switches: a shared default plus per-provider overrides. */
+    function readFlagStore() {
+      const empty = { all: {}, providers: {} }
+      let parsed
+      try {
+        const raw = window.localStorage.getItem(DEFAULT_FLAGS_KEY)
+        if (raw === null) return empty
+        parsed = JSON.parse(raw)
+      } catch {
+        return empty
+      }
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return empty
+      const providers = {}
+      if (parsed.providers !== null && typeof parsed.providers === 'object' && !Array.isArray(parsed.providers)) {
+        for (const [id, value] of Object.entries(parsed.providers)) {
+          const clean = pickFlags(value)
+          if (clean !== undefined) providers[id] = clean
+        }
+      }
+      return { all: pickFlags(parsed.all) ?? {}, providers }
+    }
+
+    /** The three switches in force for one provider. */
+    function flagsOf(store, providerId) {
+      return { ...BASE_FLAGS, ...store.all, ...(store.providers[providerId] ?? {}) }
+    }
+
+    let flagVersion = 0
+    const flagListeners = new Set()
+    function subscribeFlags(listener) {
+      flagListeners.add(listener)
+      return () => { flagListeners.delete(listener) }
+    }
+    function writeFlagStore(next) {
+      try {
+        window.localStorage.setItem(DEFAULT_FLAGS_KEY, JSON.stringify(next))
+      } catch {
+        // A storage-less window still keeps the switches for this session.
+      }
+      flagVersion += 1
+      for (const listener of Array.from(flagListeners)) listener()
+    }
+
+    /**
+     * Ask the host half to align configured models with the switch state.
+     * @returns the host's report (`{ ok, changed, applied }`) or null on failure.
+     */
+    function postSync() {
+      const store = readFlagStore()
+      return fetch(SYNC_PATH, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ all: store.all, providers: store.providers }),
+      })
+        .then(response => (response.ok ? response.json() : null))
+        .catch(() => null)
+    }
+
+    // ------------------------------------------------ settings navigation
+    /** The sidebar launcher that owns the Settings entry (account menu, or its fallback). */
+    function accountMenuTrigger() {
+      const direct = document.querySelector('[data-inset] button[aria-haspopup="menu"]')
+      if (direct !== null) return direct
+      const collapsed = document.querySelector('button[aria-haspopup="menu"][data-collapsed]')
+      if (collapsed !== null) return collapsed
+      const signedOut = document.querySelector('button[aria-haspopup="menu"][data-signed-out]')
+      if (signedOut !== null) return signedOut
+      /* Last resort: the leftmost menu trigger on screen is the sidebar one. */
+      const visible = Array.from(document.querySelectorAll('button[aria-haspopup="menu"]'))
+        .filter(button => button.getBoundingClientRect().width > 0)
+      if (visible.length === 0) return null
+      return visible.reduce((best, button) =>
+        (button.getBoundingClientRect().left < best.getBoundingClientRect().left ? button : best))
+    }
+
+    /** The "Models" row in the open Settings dialog's nav rail. */
+    function modelsNavButton(dialog) {
+      for (const button of dialog.querySelectorAll('nav button')) {
+        const label = (button.textContent ?? '').trim()
+        if (MODEL_SECTION_LABELS.has(label)) return button
+      }
+      /* The nav rail is a `<nav>` today; match any button by label as a fallback. */
+      for (const button of dialog.querySelectorAll('button')) {
+        const label = (button.textContent ?? '').trim()
+        if (MODEL_SECTION_LABELS.has(label)) return button
+      }
+      return null
+    }
+
+    /**
+     * Open Settings on its Models section. The settings shell exposes
+     * `openSettings(sectionId)` only to its own slot owners, so the entry walks
+     * the same path a user does —the sidebar launcher's Settings item, then the
+     * Models row —in one step.
+     * @returns whether the sequence could start.
+     */
+    function openModelSettings() {
+      const open = document.querySelector(SETTINGS_MODAL_SELECTOR)
+      if (open !== null) {
+        const nav = modelsNavButton(open)
+        if (nav !== null) {
+          nav.click()
+          return true
+        }
+      }
+      const trigger = accountMenuTrigger()
+      if (trigger === null) return false
+      trigger.click()
+      let waited = 0
+      let clickedEntry = false
+      const deadline = 3000
+      const again = () => {
+        waited += 40
+        if (waited < deadline) window.setTimeout(step, 40)
+      }
+      const step = () => {
+        const dialog = document.querySelector(SETTINGS_MODAL_SELECTOR)
+        if (dialog !== null) {
+          const nav = modelsNavButton(dialog)
+          if (nav !== null) {
+            nav.click()
+            return
+          }
+          again()
+          return
+        }
+        if (!clickedEntry) {
+          /* The launcher menu lists Settings first. */
+          const entry = document.querySelector('button[role="menuitem"]')
+          if (entry !== null) {
+            clickedEntry = true
+            entry.click()
+          }
+        }
+        again()
+      }
+      window.setTimeout(step, 40)
+      return true
+    }
     const IMPORTANT = {
       0: 'deepseek-account',
       1: 'deepseek-official',
@@ -55,6 +217,18 @@ window.__ModuleLoader__.load({
       'team.disable.warning': '关闭后可能影响缓存复用、增加后续 token 用量与开销，并影响当前任务的协作效果。',
       'team.disable.cancel': '取消',
       'team.disable.confirm': '确认关闭',
+      'row.settings': '模型设置',
+      'defaults.title': '新模型默认值',
+      'defaults.images': '图片输入',
+      'defaults.effort': '推理档位',
+      'defaults.name': '名称',
+      'defaults.apply': '应用到已有模型',
+      'defaults.applying': '写入中…',
+      'defaults.applied': '已写入配置，列表稍后刷新',
+      'defaults.unchanged': '已是最新，无需写入',
+      'defaults.failed': '写入失败：{message}',
+      'defaults.note': '只补齐还没手动设置过的字段：图片输入、推理档位，以及仍显示为路由 id 的名称。',
+      'error.unknown': '未知错误',
     }
     const en = {
       'trigger.select': 'Select model',
@@ -82,6 +256,18 @@ window.__ModuleLoader__.load({
       'team.disable.warning': 'Disabling it may affect cache reuse, increase subsequent token usage and costs, and affect collaboration on the current task.',
       'team.disable.cancel': 'Cancel',
       'team.disable.confirm': 'Disable',
+      'row.settings': 'Model settings',
+      'defaults.title': 'New model defaults',
+      'defaults.images': 'Image input',
+      'defaults.effort': 'Reasoning efforts',
+      'defaults.name': 'Name',
+      'defaults.apply': 'Apply to existing models',
+      'defaults.applying': 'Writing…',
+      'defaults.applied': 'Saved; the list refreshes shortly',
+      'defaults.unchanged': 'Already up to date',
+      'defaults.failed': 'Could not write: {message}',
+      'defaults.note': 'Only fields you have not set by hand are filled in: image input, reasoning efforts, and names that still show a route id.',
+      'error.unknown': 'unknown error',
     }
 
     // ----------------------------------------------------------------- icons
@@ -135,6 +321,20 @@ window.__ModuleLoader__.load({
       '.mqc-cell-label{flex:0 0 auto;white-space:nowrap}',
       '.mqc-cell-value{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right;color:var(--dsw-alias-label-tertiary)}',
       '.mqc-cell-chevron{flex:0 0 auto;width:12px;height:12px;color:var(--dsw-alias-label-tertiary)}',
+      '.mqc-defaults{display:flex;flex-direction:column;gap:6px;margin:8px 0 2px;padding:8px 10px;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform,var(--dsw-alias-bg-layer-2));font-size:12px;line-height:16px}',
+      '.mqc-defaults-head{display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--dsw-alias-label-secondary)}',
+      '.mqc-defaults-flags{display:flex;flex-wrap:wrap;gap:6px}',
+      '.mqc-flag{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 9px;border:1px solid var(--dsw-alias-border-l2);border-radius:999px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;line-height:16px;cursor:pointer;outline:none}',
+      '@media (hover:hover){.mqc-flag:hover{background:var(--dsw-alias-interactive-bg-hover)}}',
+      '.mqc-flag[aria-checked="true"]{border-color:transparent;background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 18%,transparent);color:var(--dsw-alias-label-primary)}',
+      '.mqc-flag:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}',
+      '.mqc-flag-dot{width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.3}',
+      '.mqc-flag[aria-checked="true"] .mqc-flag-dot{opacity:1;background:var(--dsw-alias-brand-primary,#4d6bfe)}',
+      '.mqc-defaults-apply{align-self:flex-start;height:24px;padding:0 8px;border:none;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-brand-primary,#4d6bfe);font:inherit;font-size:12px;cursor:pointer}',
+      '@media (hover:hover){.mqc-defaults-apply:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}}',
+      '.mqc-defaults-apply:disabled{opacity:.55;cursor:default}',
+      '.mqc-defaults-note{margin:0;color:var(--dsw-alias-label-caption)}',
+      '.mqc-defaults-error{margin:0;color:var(--dsw-alias-state-error-primary,#e5484d)}',
       '.mqc-effort{padding:6px 8px 8px;display:flex;flex-direction:column;gap:2px}',
       '.mqc-effort-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:13px;line-height:20px}',
       '.mqc-effort-value{color:var(--dsw-alias-label-tertiary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
@@ -329,7 +529,7 @@ window.__ModuleLoader__.load({
 
       /* Initial effort after picking a model: one stop below the model's
        * highest advertised level (never the lowest), so the usual next step —
-       * nudging the slider — starts near the top instead of the bottom. */
+       * nudging the slider —starts near the top instead of the bottom. */
       const initialEffortOf = useCallback((group, model) => {
         const levels = model.reasoning !== undefined ? model.reasoning.efforts : []
         if (levels.length < 2) return model.reasoning !== undefined ? model.reasoning.defaultEffort : undefined
@@ -564,7 +764,7 @@ window.__ModuleLoader__.load({
         if (confirmOpen) return
         /* A re-render that replaces the focused row (pane switch, selection
          * settling) leaves focus on <body>: relatedTarget is null. That is not
-         * the user leaving the menu, so keep it open — outside clicks are
+         * the user leaving the menu, so keep it open —outside clicks are
          * handled by the pointerdown listener above. */
         var to = event.relatedTarget
         if (to === null || to === undefined) return
@@ -678,6 +878,26 @@ window.__ModuleLoader__.load({
           rootContent.push(h('div', { key: 'team-error', className: 'mqc-team-error', role: 'alert' }, teamError))
         }
       }
+
+      /* One step to Settings —Models, right below the teamwork switch. The
+       * settings shell hands `openSettings` only to its own slot owners, so this
+       * walks the real path: launcher menu —Settings —Models. */
+      rootContent.push(h('button', {
+        key: 'settings-cell',
+        type: 'button',
+        role: 'menuitem',
+        className: 'mqc-cell',
+        'data-mqc-focusable': '',
+        onClick: () => {
+          close(true)
+          window.setTimeout(() => {
+            if (!openModelSettings()) return
+            if (typeof syncLevels === 'function') void syncLevels()
+          }, 0)
+        },
+      },
+      h('span', { className: 'mqc-cell-label' }, t('row.settings')),
+      h(IconChevronRight, { className: 'mqc-cell-chevron' })))
 
       if (state.error !== null && state.error !== undefined && state.status === 'error' && actionError === null) {
         rootContent.push(h('div', { key: 'load-error', className: 'mqc-error', role: 'alert' },
@@ -807,6 +1027,69 @@ window.__ModuleLoader__.load({
     }
 
     // -------------------------------------------------------------- plugin
+    /**
+     * "New model defaults" seat inside a Settings —Models provider card.
+     * Registered once on `settings.models.provider-card` with key `llm-pi-ai`,
+     * which is the adapter namespace every custom pi-ai provider card carries,
+     * so one registration serves free / xfia / scn alike. The switches are
+     * per provider and browser-local; the host half applies them.
+     */
+    function DefaultsCard(props) {
+      const { provider, t } = props
+      const providerId = provider !== null && provider !== undefined && typeof provider.provider === 'string'
+        ? provider.provider
+        : ''
+      useSyncExternalStore(subscribeFlags, () => flagVersion)
+      const store = readFlagStore()
+      const flags = flagsOf(store, providerId)
+      const [writing, setWriting] = useState(false)
+      const [note, setNote] = useState(null)
+      const [failure, setFailure] = useState(null)
+      /* Hooks stay above this guard so a card whose provider id arrives late
+       * still keeps the same hook order. */
+      if (providerId === '') return null
+
+      const toggle = (key) => {
+        const own = { ...(store.providers[providerId] ?? {}), [key]: flags[key] !== true }
+        writeFlagStore({ all: store.all, providers: { ...store.providers, [providerId]: own } })
+        setNote(null)
+        setFailure(null)
+      }
+      const apply = () => {
+        setWriting(true)
+        setNote(null)
+        setFailure(null)
+        postSync().then((report) => {
+          setWriting(false)
+          if (report === null) {
+            setFailure(t('defaults.failed', { message: t('error.unknown') }))
+            return
+          }
+          setNote(report.changed === true ? t('defaults.applied') : t('defaults.unchanged'))
+        })
+      }
+
+      const switches = FLAG_KEYS.map(key => h('button', {
+        key,
+        type: 'button',
+        role: 'switch',
+        'aria-checked': flags[key] === true,
+        className: 'mqc-flag',
+        onClick: () => { toggle(key) },
+      },
+      h('span', { className: 'mqc-flag-dot', 'aria-hidden': true }),
+      h('span', null, t('defaults.' + key))))
+
+      return h('div', { className: 'mqc-defaults', 'data-mqc-provider': providerId },
+        h('div', { className: 'mqc-defaults-head' }, h('span', null, t('defaults.title'))),
+        h('div', { className: 'mqc-defaults-flags' }, switches),
+        h('p', { className: 'mqc-defaults-note' }, t('defaults.note')),
+        h('button', { type: 'button', className: 'mqc-defaults-apply', disabled: writing, onClick: apply },
+          writing ? t('defaults.applying') : t('defaults.apply')),
+        note !== null ? h('p', { className: 'mqc-defaults-note', role: 'status' }, note) : null,
+        failure !== null ? h('p', { className: 'mqc-defaults-error', role: 'alert' }, failure) : null)
+    }
+
     function apply(ctx) {
       ctx.effect(() => ensureStyle(), 'model-quick-controls: styles')
       ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'model-quick-controls: dictionaries')
@@ -826,14 +1109,45 @@ window.__ModuleLoader__.load({
               // Ask the host half to align each model's configured reasoning
               // levels with what its provider advertises; true when it wrote a
               // correction, so the caller reloads the catalog.
-              syncLevels: () => fetch('/dsh-model-quick-controls/sync', { method: 'POST' })
-                .then(response => (response.ok ? response.json() : null))
-                .then(body => body !== null && body.changed === true)
-                .catch(() => false),
+              syncLevels: () => postSync().then(report => report !== null && report.changed === true),
             }
           },
         }, ModelSeat))
+
+        /* Cards are keyed by adapter namespace, and every custom pi-ai provider
+         * shares `llm-pi-ai` —one seat covers the whole provider list. */
+        scope.slots.inject('settings.models.provider-card', () => scope.slots.register({
+          name: 'settings.models.provider-card',
+          key: 'llm-pi-ai',
+          locale: NS,
+        }, DefaultsCard))
       })
+
+      /* Settings —Models creates bare `{ id }` model rows, so the correction has
+       * to run again after a model is added or renamed. While that page is open,
+       * re-sync on a slow beat and stay out of the way of someone typing. */
+      ctx.effect(() => {
+        let wasOpen = false
+        const tick = () => {
+          const dialog = document.querySelector(SETTINGS_MODAL_SELECTOR)
+          if (dialog === null) {
+            wasOpen = false
+            return
+          }
+          /* One correction per visit: the dialog opening is the moment a new or
+           * renamed model can appear, and re-writing while it stays open would
+           * reload the configuration under the user's cursor. */
+          if (wasOpen) return
+          const focus = document.activeElement
+          const typing = focus !== null && focus !== undefined && dialog.contains(focus)
+            && (focus.tagName === 'INPUT' || focus.tagName === 'TEXTAREA' || focus.isContentEditable === true)
+          if (typing) return
+          wasOpen = true
+          void postSync()
+        }
+        const timer = window.setInterval(tick, 4000)
+        return () => { window.clearInterval(timer) }
+      }, 'model-quick-controls: settings defaults')
     }
 
     return { inject: ['slots', 'locale'], apply }

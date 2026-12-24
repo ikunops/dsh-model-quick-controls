@@ -1,6 +1,6 @@
 {
   "name": "dsh-model-quick-controls",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "license": "AGPL-3.0-only",
   "author": "ikunops <308492886@qq.com>",
@@ -8,7 +8,7 @@
     "dsh": "^0.3.0-rc.1"
   },
   "type": "module",
-  "description": "Replace the composer model selector with a quick menu: a reasoning-effort slider and an agent-teamwork switch, with no effort or team submenu.",
+  "description": "Replace the composer model selector with a quick menu: a reasoning-effort slider, an agent-teamwork switch and a direct Model settings entry, plus new-model defaults that fill image input, reasoning levels and provider names in Settings -> Models.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

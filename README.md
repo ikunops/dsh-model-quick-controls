@@ -10,6 +10,8 @@ two controls that normally live one click deeper:
   root sessions while the session's `agentTeam` projection exists. Turning it
   off asks for confirmation when this session has already made a model request,
   matching the built-in pane's rule.
+- **Model settings** is one row below the teamwork switch and opens
+  Settings → Models directly, skipping the account menu and the section list.
 
 Model switching is still the first row of the menu: it drills into the
 searchable model list shown when the catalog has more than four models. The
@@ -53,9 +55,34 @@ the profile patch is updated and the Loader applies it live. The browser half
 asks for that sync when the page loads and whenever the menu opens, and reloads
 the catalog when levels were corrected.
 
+The same pass also repairs what the Settings page leaves at its defaults when a
+model is added by hand (`+ 添加模型` writes a bare `{ id }` row):
+
+- **Image input** is added when the provider advertises
+  `supports_images` for that model. It is only ever added, never removed.
+- **The display name** is replaced with the provider's own `name` while the
+  configured name is still empty or still the route id
+  (`global:deepseek-v4.1-flash-free`). A name you typed yourself is kept.
+- **Reasoning levels** are filled in when the model has none yet, or only the
+  Settings page's `low / medium / high` guess.
+
 Nothing else is touched: a provider that cannot be reached, a model the endpoint
 does not list, a model explicitly declared non-reasoning (`reasoningEfforts:
-false`), and an empty level list all keep their configuration.
+false`), and an empty level list all keep their configuration. The sync only
+writes when the comparison found something to change, so opening Settings does
+not reload the configuration for nothing.
+
+## New-model defaults in Settings
+
+Every pi-ai provider card on Settings → Models carries a **New model defaults**
+block with three switches — image input, reasoning efforts, and name — plus an
+**Apply to existing models** button. The switches are stored in the page's
+localStorage (one set per provider, with a shared default), so they survive
+restarts; the button runs the same repair pass immediately instead of waiting
+for the next model the provider serves.
+
+The switches gate the pass: with *image input* off, the sync will not add image
+modality even when the provider advertises it.
 
 ## Behavior and limits
 
@@ -85,8 +112,13 @@ the client already exposes, and does not import any Harness Client package.
 
 The host half registers one route, `POST /dsh-model-quick-controls/sync`,
 restricted to loopback callers (or callers the connection service trusts). It
-answers with `{ ok, changed }`; `changed: true` means the catalog now carries
-the providers' own levels and the caller should reload it.
+answers with `{ ok, changed, applied }`; `changed: true` means the catalog was
+written and the caller should reload it, and `applied` lists what each model
+gained (`name:Qwen4-Max`, `input:image`, `effort:low/high/xhigh`).
+
+The browser half asks for a sync when the menu opens, when the *Model settings*
+row is used, and once each time the Settings dialog opens — that last one is
+what catches a model added while the page is open.
 
 
 ## License
