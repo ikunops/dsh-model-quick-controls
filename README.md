@@ -81,8 +81,28 @@ localStorage (one set per provider, with a shared default), so they survive
 restarts; the button runs the same repair pass immediately instead of waiting
 for the next model the provider serves.
 
-The switches gate the pass: with *image input* off, the sync will not add image
-modality even when the provider advertises it.
+The switches are the configuration, not a filter on what the provider happens to
+advertise: flipping one writes (or takes back) the field on every model of that
+provider straight away, and the counts under the switches move with it —
+`22 models: 22 take images · 22 carry reasoning levels · 22 named`.
+
+- **Image input** on adds `image` to `input`; off removes it again (back to
+  `[text]`). A provider that advertises `supports_images: false` for a model is
+  the one veto — its models keep text only.
+- **Reasoning efforts** on writes the levels the provider advertises, or
+  `low/medium/high` when it advertises none; off removes that dictionary again.
+  A model pinned to `reasoningEfforts: false` stays pinned, and levels you set by
+  hand are never overwritten.
+- **Name** on takes the name the provider serves (`DeepSeek-V4.1-Flash`) instead
+  of the route id. When a provider repeats one name for several models, the
+  shortest distinguishing end of the model id is appended —
+  `DeepSeek-V4.1-Flash (free)` / `DeepSeek-V4.1-Flash (x0.11)`,
+  `GLM-5.4 (cn)` / `GLM-5.4 (global)` — so twins stay apart. Off drops the
+  suffix again. Models the provider does not list keep the name they have.
+
+The pass runs on page load, when the menu opens, when the *Model settings* row is
+used, when the Settings dialog opens, and on every switch click; the host writes
+only when it finds a difference, so repeated passes cost nothing.
 
 ## Behavior and limits
 
@@ -112,9 +132,10 @@ the client already exposes, and does not import any Harness Client package.
 
 The host half registers one route, `POST /dsh-model-quick-controls/sync`,
 restricted to loopback callers (or callers the connection service trusts). It
-answers with `{ ok, changed, applied }`; `changed: true` means the catalog was
-written and the caller should reload it, and `applied` lists what each model
-gained (`name:Qwen4-Max`, `input:image`, `effort:low/high/xhigh`).
+answers with `{ ok, changed, applied, stats }`; `changed: true` means the catalog
+was written and the caller should reload it, `applied` lists what each model
+gained (`name:Qwen4-Max`, `input:image`, `effort:low/high/xhigh`), and `stats`
+carries the per-provider counts the card displays.
 
 The browser half asks for a sync when the menu opens, when the *Model settings*
 row is used, and once each time the Settings dialog opens — that last one is

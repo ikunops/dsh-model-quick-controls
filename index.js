@@ -23,10 +23,11 @@
  * config editor, so the catalog, the Settings page and every other consumer see
  * one configuration.
  *
- * Nothing else is touched: a provider that cannot be reached, a model the
- * endpoint does not list, a model explicitly declared non-reasoning
- * (`reasoningEfforts: false`), a model whose Name was already customized, and a
- * provider whose switches are off all keep their config untouched.
+ * The switches are authoritative rather than advisory: with "image input" on,
+ * every model of that provider gets the image modality, and turning it off takes
+ * the modality away again. The same holds for the reasoning levels and for the
+ * name. What a provider advertises only refines the result (which levels exist)
+ * and vetoes it (a model the endpoint says cannot take images keeps text only).
  */
 
 /** The level keys a `reasoningEfforts` dict may use (DSH's THINKING_LEVELS). */
@@ -56,6 +57,15 @@ function delay(ms) {
 
 /** The levels the Settings page guesses for a model it has just created. */
 const GUESSED_LEVELS = 'high,low,medium'
+
+/** The levels a model gets when the provider does not advertise any. */
+const GUESS_LEVELS = ['low', 'medium', 'high']
+
+/** The route prefix of a model id (`cn:model-x` → `cn`), or '' when it has none. */
+function routePrefix(id) {
+  const cut = id.indexOf(':')
+  return cut === -1 ? '' : id.slice(0, cut)
+}
 
 /** Whether a levels dictionary is still the page's low/medium/high guess. */
 function guessShaped(value) {
@@ -222,74 +232,215 @@ async function planSync(ctx, request) {
 
   /* Only read the listings here: the write happens in one edit pass against the
    * configuration as it is *then*, so an edit the user makes while a provider is
-   * being fetched is never overwritten. */
-  const live = new Map()
+   * being fetched is never overwritten. A provider that cannot list what it
+   * serves still gets the switch defaults, just without the advert as a veto. */
+  const targets = new Map()
   for (const [id, profile] of Object.entries(providers)) {
     if (profile === null || typeof profile !== 'object' || !Array.isArray(profile.models)) continue
     if (profile.models.length === 0) continue
     const flags = flagsFor(request, id)
-    if (flags.images !== true && flags.effort !== true && flags.name !== true) continue
-    try {
-      live.set(id, await fetchProviderListing(profile, credentialFor))
-    } catch {
-      // A provider that cannot list what it serves keeps its configuration.
+    const wantsAdvert = flags.images !== false || flags.effort !== false || flags.name !== false
+    let listing = null
+    if (wantsAdvert) {
+      try {
+        listing = await fetchProviderListing(profile, credentialFor)
+      } catch {
+        // A provider that cannot list what it serves keeps the switch defaults.
+      }
     }
+    targets.set(id, { flags, listing: listing ?? new Map() })
   }
-  if (live.size === 0) return null
+  if (targets.size === 0) return null
 
   /* Nothing to write means no edit call: a needless edit still counts as a
    * configuration change to the Loader and costs a reload. */
   const preview = structuredClone(providers)
   let expected = 0
-  for (const [id, listing] of live) {
+  for (const [id, target] of targets) {
     const profile = preview[id]
     if (profile === null || typeof profile !== 'object' || !Array.isArray(profile.models)) continue
-    expected += patchProvider(profile, listing, flagsFor(request, id)).length
+    expected += patchProvider(profile, target.listing, target.flags).length
   }
-  if (expected === 0) return null
+  const stats = {}
+  for (const id of targets.keys()) stats[id] = providerStats(providers[id])
 
-  return { editor, entry: row.entry, live }
+  return { editor, entry: row.entry, targets, stats, expected }
 }
 
 /**
  * Fill in one provider's models from its own listing.
  * @returns the changes made, as `[{ model, changes }]`.
  */
+/**
+ * The name each model should carry: the provider's own name, with the route
+ * prefix appended when the provider repeats one name for several models, so
+ * `cn:…-x0.11` and `global:…-x0.11` stay distinguishable.
+ * @returns model id → `{ label, base }`; `base` is the name without a suffix.
+ */
+function desiredNames(models, listing, advertisedNames, prefixes) {
+  const groups = new Map()
+  for (const model of models) {
+    if (model === null || typeof model !== 'object' || typeof model.id !== 'string') continue
+    const known = listing.get(model.id)
+    /* A model the provider does not list keeps the name it has, and that name
+     * joins the collision check too — otherwise `cn:glm-5.4` and
+     * `global:glm-5.4` stay twins because only one of them is advertised. */
+    const own = ownNameBase(model.name, model.id, advertisedNames, prefixes)
+    const base = known?.name ?? (own ?? (routeShapedName(model.name, model.id) ? undefined : model.name))
+    if (base === undefined) continue
+    const group = groups.get(base) ?? []
+    group.push({ id: model.id })
+    groups.set(base, group)
+  }
+  const names = new Map()
+  for (const [base, group] of groups) {
+    if (group.length === 1) {
+      names.set(group[0].id, { label: base, base })
+      continue
+    }
+    const suffixes = distinctSuffixes(group.map(member => member.id))
+    group.forEach((member, index) => {
+      names.set(member.id, { label: `${base} (${suffixes[index]})`, base })
+    })
+  }
+  return names
+}
+
+/**
+ * The shortest tail shared by every id in a group, so the names stay short:
+ * `cn:deepseek-v4.1-flash-free` / `global:…-sg-x0.11` → `cn` / `global` when
+ * the prefixes already differ, otherwise the shortest end-of-id that does
+ * (`free` / `sg-x0.11`).
+ * @param ids - the ids of one repeated name.
+ * @returns one suffix per id, in the same order.
+ */
+function distinctSuffixes(ids) {
+  const prefixes = ids.map(id => routePrefix(id))
+  if (prefixes.every(prefix => prefix !== '') && new Set(prefixes).size === ids.length) return prefixes
+
+  const parts = ids.map(id => routeTail(id).split('-'))
+  const longest = Math.max(...parts.map(tokens => tokens.length))
+  for (let width = 1; width <= longest; width += 1) {
+    const labels = parts.map(tokens => tokens.slice(-width).join('-'))
+    if (new Set(labels).size === ids.length) return labels
+  }
+  return ids.map(id => routeTail(id))
+}
+
+/** The part of a model id after its route prefix (`global:a-b` → `a-b`). */
+function routeTail(id) {
+  const cut = id.indexOf(':')
+  return cut === -1 ? id : id.slice(cut + 1)
+}
+
+/**
+ * The suffixes this plugin may have written onto a name: route prefixes and
+ * the end-of-id pieces `distinctSuffixes` can pick.
+ * @param id - the model id.
+ * @returns the suffixes that may follow `name (` in a name written by us.
+ */
+function ownSuffixes(id) {
+  const suffixes = []
+  const prefix = routePrefix(id)
+  if (prefix !== '') suffixes.push(prefix)
+  const tokens = routeTail(id).split('-')
+  for (let width = 1; width <= tokens.length; width += 1) suffixes.push(tokens.slice(-width).join('-'))
+  return suffixes
+}
+
+/**
+ * The bare name behind a `name (suffix)` this plugin wrote, or null.
+ * @param prefixes - the route prefixes present in the provider, so a suffix
+ * written before a model moved routes is still recognised as ours.
+ */
+function ownNameBase(name, id, advertisedNames, prefixes) {
+  if (typeof name !== 'string') return null
+  const cut = name.lastIndexOf(' (')
+  if (cut === -1 || !name.endsWith(')')) return null
+  const base = name.slice(0, cut)
+  if (!advertisedNames.has(base)) return null
+  const suffix = name.slice(cut + 2, -1)
+  const ours = ownSuffixes(id).includes(suffix) || prefixes.has(suffix)
+  return ours ? base : null
+}
+
+/**
+ * Make one provider's models match the switches in force.
+ * @returns the changes made, as `[{ model, changes }]`.
+ */
 function patchProvider(profile, listing, flags) {
   const applied = []
+  const advertisedNames = new Set()
+  for (const known of listing.values()) {
+    if (known.name !== undefined) advertisedNames.add(known.name)
+  }
+  const prefixes = new Set()
+  for (const model of profile.models) {
+    if (model !== null && typeof model === 'object' && typeof model.id === 'string') {
+      const prefix = routePrefix(model.id)
+      if (prefix !== '') prefixes.add(prefix)
+    }
+  }
+  const names = desiredNames(profile.models, listing, advertisedNames, prefixes)
+
   for (const model of profile.models) {
     if (model === null || typeof model !== 'object' || typeof model.id !== 'string') continue
     const known = listing.get(model.id)
-    if (known === undefined) continue
     const changes = []
 
-    if (flags.name === true && known.name !== undefined && model.name !== known.name
-      && routeShapedName(model.name, model.id)) {
-      model.name = known.name
-      changes.push(`name:${known.name}`)
+    /* The name: replace a route id, or a name this plugin wrote earlier, but
+     * never a name the user typed. */
+    const wanted = names.get(model.id)
+    const ownedBase = ownNameBase(model.name, model.id, advertisedNames, prefixes)
+    if (flags.name === true && wanted !== undefined && model.name !== wanted.label
+      && (routeShapedName(model.name, model.id) || advertisedNames.has(model.name)
+        || ownedBase !== null || model.name === wanted.base)) {
+      model.name = wanted.label
+      changes.push(`name:${wanted.label}`)
+    } else if (flags.name === false && ownedBase !== null && ownedBase !== model.name) {
+      /* Switching names back off drops the suffix we added, and keeps the
+       * provider's own name — never a name the user typed. */
+      model.name = ownedBase
+      changes.push(`name:${ownedBase}`)
     }
 
-    if (flags.images === true && known.images === true) {
+    const takesImages = known === undefined || known.images !== false
+    if (flags.images === true && takesImages) {
       const input = Array.isArray(model.input) ? model.input.slice() : ['text']
       if (!input.includes('image')) {
         input.push('image')
         model.input = input
         changes.push('input:image')
       }
+    } else if (flags.images === false && Array.isArray(model.input) && model.input.includes('image')) {
+      const input = model.input.filter(modality => modality !== 'image')
+      model.input = input.length === 0 ? ['text'] : input
+      changes.push('input:text-only')
     }
 
-    /* Leave an effort choice the user made alone; only the page's guess and an
-     * empty value are filled in (false stays off — that is a choice too). */
-    if (flags.effort === true && known.efforts !== undefined && model.reasoningEfforts !== false) {
+    /* Reasoning levels: fill what is missing or still the page's guess, and take
+     * back exactly those values when the switch goes off. `false` stays `false`
+     * — that is a decision, not a gap. */
+    const advertised = known?.efforts
+    if (flags.effort === true && model.reasoningEfforts !== false) {
+      const desired = effortsDict(advertised ?? GUESS_LEVELS)
       const value = model.reasoningEfforts
       const untouched = value === undefined || value === null || guessShaped(value)
       if (untouched) {
         const current = value === null || typeof value !== 'object' ? {} : value
-        const desired = effortsDict(known.efforts)
         if (!sameDict(current, desired)) {
           model.reasoningEfforts = desired
-          changes.push(`effort:${known.efforts.join('/')}`)
+          changes.push(`effort:${Object.keys(desired).join('/')}`)
         }
+      }
+    } else if (flags.effort === false && model.reasoningEfforts !== false
+      && model.reasoningEfforts !== undefined && model.reasoningEfforts !== null) {
+      const value = model.reasoningEfforts
+      const ours = guessShaped(value)
+        || (advertised !== undefined && typeof value === 'object' && sameDict(effortsDict(advertised), value))
+      if (ours) {
+        delete model.reasoningEfforts
+        changes.push('effort:none')
       }
     }
 
@@ -304,6 +455,44 @@ function isBusy(error) {
 }
 
 /**
+ * Count what one provider's models currently declare.
+ * @param profile - the provider's config entry.
+ * @returns `{ models, images, efforts, named }`.
+ */
+function providerStats(profile) {
+  const stats = { models: 0, images: 0, efforts: 0, named: 0 }
+  const models = profile !== null && typeof profile === 'object' ? profile.models : undefined
+  if (!Array.isArray(models)) return stats
+  for (const model of models) {
+    if (model === null || typeof model !== 'object' || typeof model.id !== 'string') continue
+    stats.models += 1
+    if (Array.isArray(model.input) && model.input.includes('image')) stats.images += 1
+    const levels = model.reasoningEfforts
+    if (levels !== null && typeof levels === 'object' && Object.keys(levels).length > 0) stats.efforts += 1
+    if (!routeShapedName(model.name, model.id)) stats.named += 1
+  }
+  return stats
+}
+
+/** Read the providers the sync manages straight out of the editor's snapshot. */
+function currentStats(editor, ids) {
+  const stats = {}
+  let providers
+  try {
+    const row = editor.configuration().find(item => item.entry?.options?.id === PROVIDERS_ENTRY_ID)
+    providers = row?.override?.providers ?? row?.inherited?.providers
+  } catch {
+    providers = undefined
+  }
+  if (providers === null || typeof providers !== 'object') return stats
+  for (const id of ids) {
+    if (providers[id] === undefined) continue
+    stats[id] = providerStats(providers[id])
+  }
+  return stats
+}
+
+/**
  * Align the profile's declared model metadata with what each provider
  * advertises. Writes through `configEditor.edit`, so the change is persisted to
  * the profile patch and applied by the Loader like any Settings-page edit.
@@ -314,29 +503,31 @@ function isBusy(error) {
 async function runSync(ctx, request) {
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
     const plan = await planSync(ctx, request)
-    if (plan === null) return { changed: false, applied: [] }
+    if (plan === null) return { changed: false, applied: [], stats: {} }
+    if (plan.expected === 0) return { changed: false, applied: [], stats: plan.stats }
     try {
       const applied = []
       await plan.editor.edit(plan.entry, (current) => {
         const providers = structuredClone(current?.providers ?? {})
         applied.length = 0
-        for (const [id, listing] of plan.live) {
+        for (const [id, target] of plan.targets) {
           const profile = providers[id]
           if (profile === null || typeof profile !== 'object' || !Array.isArray(profile.models)) continue
-          for (const entry of patchProvider(profile, listing, flagsFor(request, id))) {
+          for (const entry of patchProvider(profile, target.listing, target.flags)) {
             applied.push({ provider: id, ...entry })
           }
         }
         if (applied.length === 0) return current
         return { ...current, providers }
       })
-      return { changed: applied.length > 0, applied }
+      const stats = applied.length > 0 ? currentStats(plan.editor, plan.targets.keys()) : plan.stats
+      return { changed: applied.length > 0, applied, stats }
     } catch (error) {
       if (!isBusy(error)) throw error
       await delay(RETRY_DELAY_MS)
     }
   }
-  return { changed: false, applied: [] }
+  return { changed: false, applied: [], stats: {} }
 }
 
 /**
@@ -350,12 +541,14 @@ function requestSync(ctx, request) {
   queuedRequest = mergeRequest(queuedRequest, request)
   if (inFlight === null) {
     inFlight = (async () => {
-      let result = { changed: false, applied: [] }
+      let result = { changed: false, applied: [], stats: {} }
       while (queuedRequest !== null) {
         const current = queuedRequest
         queuedRequest = null
         const pass = await runSync(ctx, current)
-        if (pass.changed) result = { changed: true, applied: [...result.applied, ...pass.applied] }
+        const stats = { ...result.stats, ...(pass.stats ?? {}) }
+        if (pass.changed) result = { changed: true, applied: [...result.applied, ...pass.applied], stats }
+        else result = { ...result, stats }
       }
       return result
     })().finally(() => { inFlight = null })
@@ -447,7 +640,12 @@ export function apply(ctx) {
           })(),
         }
         const result = await requestSync(ctx, request)
-        sendJson(res, 200, { ok: true, changed: result.changed, applied: result.applied })
+        sendJson(res, 200, {
+          ok: true,
+          changed: result.changed,
+          applied: result.applied,
+          stats: result.stats ?? {},
+        })
       } catch (error) {
         sendJson(res, 500, { ok: false, error: String((error && error.message) || error) })
       }

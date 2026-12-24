@@ -1,3 +1,4 @@
+﻿/* build: 2026-12-24 17:26 */
 /**
  * dsh-model-quick-controls · browser half.
  *
@@ -218,16 +219,18 @@ window.__ModuleLoader__.load({
       'team.disable.cancel': '取消',
       'team.disable.confirm': '确认关闭',
       'row.settings': '模型设置',
-      'defaults.title': '新模型默认值',
+      'defaults.title': '默认值（对这些模型直接生效）',
       'defaults.images': '图片输入',
       'defaults.effort': '推理档位',
       'defaults.name': '名称',
-      'defaults.apply': '应用到已有模型',
+      'defaults.apply': '重新应用一次',
       'defaults.applying': '写入中…',
       'defaults.applied': '已写入配置，列表稍后刷新',
+      'defaults.appliedCount': '已写入配置：{count} 处',
       'defaults.unchanged': '已是最新，无需写入',
       'defaults.failed': '写入失败：{message}',
-      'defaults.note': '只补齐还没手动设置过的字段：图片输入、推理档位，以及仍显示为路由 id 的名称。',
+      'defaults.note': '开关即配置：打开就给这些模型加上，关掉就移除。你自己改过的档位与名称不会被覆盖。',
+      'defaults.stats': '{models} 个模型：{images} 个接受图片 · {efforts} 个带推理档位 · {named} 个有名称',
       'error.unknown': '未知错误',
     }
     const en = {
@@ -257,16 +260,18 @@ window.__ModuleLoader__.load({
       'team.disable.cancel': 'Cancel',
       'team.disable.confirm': 'Disable',
       'row.settings': 'Model settings',
-      'defaults.title': 'New model defaults',
+      'defaults.title': 'Defaults (applied to these models)',
       'defaults.images': 'Image input',
       'defaults.effort': 'Reasoning efforts',
       'defaults.name': 'Name',
-      'defaults.apply': 'Apply to existing models',
+      'defaults.apply': 'Apply again',
       'defaults.applying': 'Writing…',
       'defaults.applied': 'Saved; the list refreshes shortly',
+      'defaults.appliedCount': 'Saved: {count} changes',
       'defaults.unchanged': 'Already up to date',
       'defaults.failed': 'Could not write: {message}',
-      'defaults.note': 'Only fields you have not set by hand are filled in: image input, reasoning efforts, and names that still show a route id.',
+      'defaults.note': 'The switches are the config: on adds the field to these models, off takes it away. Effort levels and names you set by hand are kept.',
+      'defaults.stats': '{models} models: {images} take images · {efforts} carry reasoning levels · {named} named',
       'error.unknown': 'unknown error',
     }
 
@@ -326,14 +331,16 @@ window.__ModuleLoader__.load({
       '.mqc-defaults-flags{display:flex;flex-wrap:wrap;gap:6px}',
       '.mqc-flag{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 9px;border:1px solid var(--dsw-alias-border-l2);border-radius:999px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;line-height:16px;cursor:pointer;outline:none}',
       '@media (hover:hover){.mqc-flag:hover{background:var(--dsw-alias-interactive-bg-hover)}}',
-      '.mqc-flag[aria-checked="true"]{border-color:transparent;background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4d6bfe) 18%,transparent);color:var(--dsw-alias-label-primary)}',
+      '.mqc-flag[aria-checked="true"]{border-color:transparent;background:color-mix(in srgb,var(--mqc-on,#16a34a) 16%,transparent);color:var(--dsw-alias-label-primary)}',
       '.mqc-flag:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}',
-      '.mqc-flag-dot{width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.3}',
-      '.mqc-flag[aria-checked="true"] .mqc-flag-dot{opacity:1;background:var(--dsw-alias-brand-primary,#4d6bfe)}',
+      '.mqc-flag-dot{box-sizing:border-box;width:8px;height:8px;border-radius:50%;border:1.5px solid currentColor;background:transparent;opacity:.45}',
+      '.mqc-flag[aria-checked="true"] .mqc-flag-dot{border-color:var(--mqc-on,#16a34a);background:var(--mqc-on,#16a34a);opacity:1}',
+      '.mqc-flag[aria-checked="true"] .mqc-flag-label{font-weight:500}',
       '.mqc-defaults-apply{align-self:flex-start;height:24px;padding:0 8px;border:none;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-brand-primary,#4d6bfe);font:inherit;font-size:12px;cursor:pointer}',
       '@media (hover:hover){.mqc-defaults-apply:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}}',
       '.mqc-defaults-apply:disabled{opacity:.55;cursor:default}',
       '.mqc-defaults-note{margin:0;color:var(--dsw-alias-label-caption)}',
+      '.mqc-defaults-stats{margin:0;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}',
       '.mqc-defaults-error{margin:0;color:var(--dsw-alias-state-error-primary,#e5484d)}',
       '.mqc-effort{padding:6px 8px 8px;display:flex;flex-direction:column;gap:2px}',
       '.mqc-effort-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:13px;line-height:20px}',
@@ -1045,17 +1052,25 @@ window.__ModuleLoader__.load({
       const [writing, setWriting] = useState(false)
       const [note, setNote] = useState(null)
       const [failure, setFailure] = useState(null)
+      const [stats, setStats] = useState(null)
       /* Hooks stay above this guard so a card whose provider id arrives late
        * still keeps the same hook order. */
       if (providerId === '') return null
 
-      const toggle = (key) => {
-        const own = { ...(store.providers[providerId] ?? {}), [key]: flags[key] !== true }
-        writeFlagStore({ all: store.all, providers: { ...store.providers, [providerId]: own } })
-        setNote(null)
-        setFailure(null)
-      }
-      const apply = () => {
+      /* Show what the provider's models carry right now, so a switch click has
+       * something to move besides the words above it. */
+      useEffect(() => {
+        let live = true
+        postSync().then((report) => {
+          if (!live || report === null) return
+          setStats(report.stats?.[providerId] ?? null)
+        })
+        return () => { live = false }
+      }, [providerId])
+
+      /* One pass per click: the switch state is written first, so the host half
+       * always reads the state the user just chose. */
+      const runSync = () => {
         setWriting(true)
         setNote(null)
         setFailure(null)
@@ -1065,9 +1080,22 @@ window.__ModuleLoader__.load({
             setFailure(t('defaults.failed', { message: t('error.unknown') }))
             return
           }
-          setNote(report.changed === true ? t('defaults.applied') : t('defaults.unchanged'))
+          const fresh = report.stats?.[providerId]
+          if (fresh !== undefined && fresh !== null) setStats(fresh)
+          if (report.changed !== true) {
+            setNote(t('defaults.unchanged'))
+            return
+          }
+          const count = Array.isArray(report.applied) ? report.applied.length : 0
+          setNote(count > 0 ? t('defaults.appliedCount', { count }) : t('defaults.applied'))
         })
       }
+      const toggle = (key) => {
+        const own = { ...(store.providers[providerId] ?? {}), [key]: flags[key] !== true }
+        writeFlagStore({ all: store.all, providers: { ...store.providers, [providerId]: own } })
+        runSync()
+      }
+      const apply = () => { runSync() }
 
       const switches = FLAG_KEYS.map(key => h('button', {
         key,
@@ -1078,11 +1106,12 @@ window.__ModuleLoader__.load({
         onClick: () => { toggle(key) },
       },
       h('span', { className: 'mqc-flag-dot', 'aria-hidden': true }),
-      h('span', null, t('defaults.' + key))))
+      h('span', { className: 'mqc-flag-label' }, t('defaults.' + key))))
 
       return h('div', { className: 'mqc-defaults', 'data-mqc-provider': providerId },
         h('div', { className: 'mqc-defaults-head' }, h('span', null, t('defaults.title'))),
         h('div', { className: 'mqc-defaults-flags' }, switches),
+        stats !== null ? h('p', { className: 'mqc-defaults-stats', role: 'status' }, t('defaults.stats', stats)) : null,
         h('p', { className: 'mqc-defaults-note' }, t('defaults.note')),
         h('button', { type: 'button', className: 'mqc-defaults-apply', disabled: writing, onClick: apply },
           writing ? t('defaults.applying') : t('defaults.apply')),
@@ -1148,6 +1177,16 @@ window.__ModuleLoader__.load({
         const timer = window.setInterval(tick, 4000)
         return () => { window.clearInterval(timer) }
       }, 'model-quick-controls: settings defaults')
+
+      /* One pass per page load, so models added while the app was closed still
+       * get the switches. The host only writes when it finds a difference, so
+       * the next page load is a no-op. */
+      ctx.effect(() => {
+        let cancelled = false
+        const timer = window.setTimeout(() => { if (!cancelled) void postSync() }, 1500)
+        return () => { cancelled = true; window.clearTimeout(timer) }
+      }, 'model-quick-controls: startup defaults')
+
     }
 
     return { inject: ['slots', 'locale'], apply }
