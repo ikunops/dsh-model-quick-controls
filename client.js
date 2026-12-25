@@ -1,4 +1,4 @@
-﻿/* build: 2026-12-24 17:26 */
+/* build: 2026-12-24 17:26 */
 /**
  * dsh-model-quick-controls · browser half.
  *
